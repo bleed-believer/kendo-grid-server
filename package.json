@@ -1,21 +1,23 @@
 {
   "name": "@bleed-believer/kendo-grid-server",
   "version": "0.1.0",
-  "description": "Parses the querystrings built with @bleed-believer/kendo-grid-client fro TypeORM",
+  "description": "Parses the querystrings built with @bleed-believer/kendo-grid-client for TypeORM",
   "type": "module",
   "types": "./dist/index.d.ts",
   "module": "./dist/index.js",
   "files": [
-    "dist"
+    "dist",
+    "!dist/dummy-db"
   ],
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }
   },
   "scripts": {
     "test": "node --import @bleed-believer/cli --test \"./src/**/*.test.ts\"",
-    "check": "tsc --noEmit",
+    "check": "node ./node_modules/typescript/bin/tsc --noEmit",
     "build": "node --run build:cls && node --run build:mts && node --run build:dts",
     "build:cls": "rm -rf ./dist",
     "build:dts": "node ./node_modules/typescript/bin/tsc -p tsconfig.build.json && tsc-alias -p tsconfig.json",
@@ -24,7 +26,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sleep-written/bleed-believer.git"
+    "url": "git+https://github.com/bleed-believer/kendo-grid-server.git"
   },
   "keywords": [
     "typeorm",
@@ -38,16 +40,15 @@
   "author": "sleep-written",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/sleep-written/bleed-believer/issues"
+    "url": "https://github.com/bleed-believer/kendo-grid-server/issues"
   },
-  "homepage": "https://github.com/sleep-written/bleed-believer#readme",
+  "homepage": "https://github.com/bleed-believer/kendo-grid-server#readme",
   "dependencies": {
     "@progress/kendo-data-query": "^1.7.0"
   },
   "peerDependencies": {
-    "typeorm": "^1.0.0 || ^1.1.0"
+    "typeorm": "^1.0.0"
   },
-  "gitHead": "5e16756e900279583c3aa44fa80e687787daa232",
   "devDependencies": {
     "@bleed-believer/cli": "^1.1.0",
     "@types/better-sqlite3": "^7.0.0",
