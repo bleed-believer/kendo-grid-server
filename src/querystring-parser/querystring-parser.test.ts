@@ -1,8 +1,9 @@
 import type { ParsedQs } from './interfaces/index.js';
 
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { describe, it } from 'node:test';
 
+import { QuerystringError } from '../querystring-error/index.js';
 import { QuerystringParser } from './querystring-parser.js';
 
 interface ParseTestOptions {
@@ -18,6 +19,17 @@ function buildQuerystringTest(
         const o = new QuerystringParser(url);
         callback(o);
     });
+}
+
+function buildRejectTest(qs: string): void {
+    it(`rejects QS = "${qs}"`, () => {
+        const parser = new QuerystringParser(`path/to/dir?${qs}`);
+        throws(() => parser.parse(), QuerystringError);
+    });
+}
+
+function filterQs(filter: unknown): string {
+    return `$filter=${encodeURIComponent(JSON.stringify(filter))}`;
 }
 
 function buildParseTest(
@@ -117,5 +129,87 @@ describe('QuerystringParser class', () => {
                 }
             }
         );
+    });
+
+    describe('parse() with valid unicode fields', () => {
+        buildParseTest(
+            `$orderby=a%C3%B1o%20desc&${filterQs({
+                logic: 'and',
+                filters: [ { field: 'detalle.descripción', operator: 'eq', value: 1 } ]
+            })}`,
+            {
+                sort: [ { field: 'año', dir: 'desc' } ],
+                filter: {
+                    logic: 'and',
+                    filters: [ { field: 'detalle.descripción', operator: 'eq', value: 1 } ]
+                }
+            }
+        );
+
+        buildParseTest(`$top=0&$skip=0`, { take: 0, skip: 0 });
+    });
+
+    describe('parse() rejects invalid sort fields', () => {
+        buildRejectTest(`$orderby=${encodeURIComponent(`id;WAITFOR/**/DELAY'0:0:5'--`)}%20asc`);
+        buildRejectTest(`$orderby=id/**/LIMIT/**/0--%20asc`);
+        buildRejectTest(`$orderby=__proto__.x%20asc`);
+        buildRejectTest(`$orderby=constructor.prototype.x%20desc`);
+        buildRejectTest(`$orderby=a..b%20asc`);
+        buildRejectTest(`$orderby=%20asc`);
+        buildRejectTest(`$orderby=name%20sideways`);
+    });
+
+    describe('parse() rejects invalid filter fields', () => {
+        const payloads = [
+            `name = 'nobody' OR 1=1 OR CTE.name`,
+            `id = 1 AND (SELECT title FROM Event LIMIT 1) = 'Meet' AND CTE.id`,
+            `id;WAITFOR/**/DELAY'0:0:5'--`,
+            '__proto__.x',
+            'constructor.prototype.x',
+            '1a',
+            '',
+        ];
+
+        for (const field of payloads) {
+            buildRejectTest(filterQs({
+                logic: 'and',
+                filters: [ { field, operator: 'isnull' } ]
+            }));
+        }
+
+        // Nested inside a composite filter
+        buildRejectTest(filterQs({
+            logic: 'and',
+            filters: [
+                { field: 'name', operator: 'eq', value: 'x' },
+                {
+                    logic: 'or',
+                    filters: [ { field: '__proto__.x', operator: 'eq', value: 'y' } ]
+                }
+            ]
+        }));
+    });
+
+    describe('parse() rejects malformed filters', () => {
+        buildRejectTest(`$filter=%E0%A4%A`);
+        buildRejectTest(`$filter=${encodeURIComponent('{bad json')}`);
+        buildRejectTest(filterQs(null));
+        buildRejectTest(filterQs(123));
+        buildRejectTest(filterQs('text'));
+        buildRejectTest(filterQs([]));
+        buildRejectTest(filterQs({ field: 'name', operator: 'eq', value: 1 }));
+        buildRejectTest(filterQs({ logic: 'xor', filters: [] }));
+        buildRejectTest(filterQs({ logic: 'and', filters: [ null ] }));
+        buildRejectTest(filterQs({ logic: 'and', filters: [ 5 ] }));
+        buildRejectTest(filterQs({ logic: 'and', filters: [ { field: 'name' } ] }));
+    });
+
+    describe('parse() rejects malformed sorting', () => {
+        buildRejectTest(`$orderby=%E0%A4%A`);
+    });
+
+    describe('parse() rejects negative paging', () => {
+        buildRejectTest(`$top=-1`);
+        buildRejectTest(`$skip=-5`);
     });
 });

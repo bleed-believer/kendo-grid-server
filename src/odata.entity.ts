@@ -32,6 +32,7 @@ export class ODataEntity<T extends ObjectLiteral> {
      * of the specified entity.
      * @param request - The Express request object, containing the URL from which query
      * string parameters are parsed.
+     * @throws {QuerystringError} If the querystring of the request is invalid.
      */
     constructor(
         entity: { new(): T },

@@ -114,3 +114,36 @@ dataSource.initialize().then(() => {
     });
 });
 ```
+
+## Invalid querystrings
+Both `ODataQuery` and `ODataEntity` validate the querystring when they are created, and throw a `QuerystringError` if it is invalid. Catch it to answer with a `400 Bad Request`:
+```ts
+import { ODataEntity, QuerystringError } from '@bleed-believer/kendo-grid-server';
+
+app.get('/dummy', async (req, res) => {
+    try {
+        const odataEntity = new ODataEntity(Dummy, dataSource, req);
+        const result = await odataEntity.getMany({});
+        res.json(result);
+    } catch (err) {
+        if (err instanceof QuerystringError) {
+            res.status(400).json({ message: err.message });
+        } else {
+            res.status(500).end();
+        }
+    }
+});
+```
+
+A querystring is invalid when:
+- `$top` or `$skip` are negative.
+- `$filter` is not URI encoded, is not a valid JSON, or is not a `CompositeFilterDescriptor`.
+- `$orderby` has a direction other than `asc` or `desc`.
+- A field name in `$filter` or `$orderby` is not valid (see below).
+
+### Field names
+Every field name is a list of segments separated by `.` (e.g. `name` or `category.descript`). Each segment must start with a letter or `_`, followed by letters, digits or `_` (non-ASCII letters such as `ñ` or `á` are allowed). The segments `__proto__`, `constructor` and `prototype` are not allowed.
+
+Besides that:
+- `ODataQuery.getRawMany()` only accepts fields with 1 segment: the name of a column of the query, as it appears in its `SELECT`. A field with more segments makes it throw a `QuerystringError`.
+- `ODataQuery.getRawMany()` quotes the field names with the database driver (e.g. `"name"` in PostgreSQL, `[name]` in SQL Server). **In PostgreSQL, quoted identifiers are case sensitive**: the frontend must send the field name with the same case as the column alias in your query (an unquoted alias such as `AS title` is stored in lowercase).

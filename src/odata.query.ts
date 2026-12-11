@@ -4,6 +4,7 @@ import type { ParsedQs } from './querystring-parser/index.js';
 
 import { QuerystringParser } from './querystring-parser/querystring-parser.js';
 import { FilterBuilder } from './filter-builder/index.js';
+import { FieldPath } from './field-path/index.js';
 
 /**
  * A class that serves as a bridge between the frontend requests and the TypeORM backend,
@@ -30,6 +31,7 @@ export class ODataQuery<T extends ObjectLiteral> {
      * string parameters are parsed.
      * @param filterColumnParsers - An optional object mapping column names to custom
      * parsing functions, allowing for complex filter logic on specific columns.
+     * @throws {QuerystringError} If the querystring of the request is invalid.
      */
     constructor(
         query: SelectQueryBuilder<T>,
@@ -53,10 +55,20 @@ export class ODataQuery<T extends ObjectLiteral> {
      * to be returned. Defaults to the entity type T if not specified.
      * @returns A Promise resolving to a GridView object containing the raw queried data and
      * total record count.
+     * @throws {QuerystringError} If a filter or sort field is not a column of the query.
      */
     async getRawMany<O extends Record<string, any> = T>(): Promise<GridView<O>> {
         const { take, skip, sort, filter } = this.#parsedQs;
         const connection = this.#query.connection;
+
+        // Validated and escaped before running anything
+        const orderBy = (sort ?? []).map(({ field, dir }) => {
+            const [ name ] = new FieldPath(field, 1).segments;
+            return {
+                sort: `CTE.${connection.driver.escape(name)}`,
+                order: dir?.toUpperCase() as 'ASC' | 'DESC' | undefined
+            };
+        });
 
         let selectQuery = connection
             .createQueryBuilder()
@@ -70,9 +82,10 @@ export class ODataQuery<T extends ObjectLiteral> {
             .setParameters(this.#query.getParameters());
 
         const [ rawQuery, rawParam ] = selectQuery.getQueryAndParameters();
-        const [{ total }] = await connection
-            .createQueryRunner('slave')
-            .query(
+        const queryRunner = connection.createQueryRunner('slave');
+        let total: number;
+        try {
+            [{ total }] = await queryRunner.query(
                 `--sql
                 ;WITH
                 CTE2 AS (${rawQuery})
@@ -83,13 +96,13 @@ export class ODataQuery<T extends ObjectLiteral> {
                 FROM CTE2`,
                 rawParam
             ) as { total: number; }[];
+        } finally {
+            await queryRunner.release();
+        }
 
-        sort?.forEach(({ field, dir }) => {
-            selectQuery = selectQuery.addOrderBy(
-                `CTE.${field}`,
-                dir?.toUpperCase() as any
-            );
-        });
+        for (const { sort, order } of orderBy) {
+            selectQuery = selectQuery.addOrderBy(sort, order);
+        }
 
         if (take) {
             selectQuery = selectQuery.limit(take);

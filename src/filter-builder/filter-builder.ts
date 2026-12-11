@@ -1,37 +1,52 @@
 import type { ObjectLiteral, SelectQueryBuilder, WhereExpressionBuilder } from 'typeorm';
 import type { CompositeFilterDescriptor, FilterDescriptor } from '@progress/kendo-data-query';
-import type { JoinAttribute } from 'typeorm/query-builder/JoinAttribute.js';
 
 import { Brackets } from 'typeorm';
+
+import { QuerystringError } from '../querystring-error/index.js';
+import { FieldResolver } from './filter-builder.field-resolver.js';
 import { switchFn } from '../tool/switch-fn.js';
 
 export class FilterBuilder {
-    #i = 0;
     #composite: CompositeFilterDescriptor;
     #cteAlias?: string;
+    #i = 0;
 
     constructor(composite: CompositeFilterDescriptor, cteAlias?: string) {
         this.#composite = composite;
         this.#cteAlias = cteAlias;
     }
 
-    #resolveField(field: string, mainAlias: string, joins: JoinAttribute[]): string {
-        if (this.#cteAlias) {
-            return `${this.#cteAlias}.${field}`;
-        } else if (field.includes('.')) {
-            const [relationPath, fieldName] = field.split('.');
-            const join = joins.find(j => j.relation?.propertyPath === relationPath);
-            return join ? `${join.alias.name}.${fieldName}` : field; // Fallback to original field if join not found
-        } else {
-            return `${mainAlias}.${field}`;
-        }
+    #recursiveTransform<T extends ObjectLiteral>(
+        composite: CompositeFilterDescriptor,
+        query: SelectQueryBuilder<T> | WhereExpressionBuilder,
+        resolver: FieldResolver
+    ): SelectQueryBuilder<T> | WhereExpressionBuilder {
+        const whereFn = composite.logic === 'and' ? query.andWhere.bind(query) : query.orWhere.bind(query);
+
+        composite.filters.forEach(filter => {
+            if ((filter as CompositeFilterDescriptor).filters) {
+                query = whereFn(new Brackets(qb => this.#recursiveTransform(filter as CompositeFilterDescriptor, qb, resolver)));
+            } else {
+                const { operator, field, value } = filter as FilterDescriptor;
+                if (typeof field === 'string' && typeof operator === 'string') {
+                    const resolvedField = resolver.resolve(field);
+                    const [condition, parameters] = this.#buildCondition(operator, resolvedField, value, ++this.#i);
+                    query = whereFn(condition, parameters);
+
+                }
+            }
+        });
+
+        return query;
     }
 
     #buildCondition(operator: string, field: string, value: any, keySuffix: number): [string, any?] {
-        const key = `${field}Key${keySuffix}`;
+        // The key must not depend on the field name: it is not safe to use in SQL
+        const key = `filterKey${keySuffix}`;
         return switchFn<string, [string, any?]>(
             operator as string,
-            new Error(`Invalid operator "${operator}"`),
+            new QuerystringError(`Invalid operator "${operator}"`),
             [ 'isnull',             [ `${field} IS     NULL` ] ],
             [ 'isnotnull',          [ `${field} IS NOT NULL` ] ],
             [ 'isempty',            [ `${field}     LIKE ''` ] ],
@@ -50,34 +65,13 @@ export class FilterBuilder {
         );
     }
 
-    #recursiveTransform<T extends ObjectLiteral>(
-        composite: CompositeFilterDescriptor,
-        query: SelectQueryBuilder<T> | WhereExpressionBuilder,
-        joins: JoinAttribute[]
-    ): SelectQueryBuilder<T> | WhereExpressionBuilder {
-        const { mainAlias } = (query as SelectQueryBuilder<any>).expressionMap;
-        const whereFn = composite.logic === 'and' ? query.andWhere.bind(query) : query.orWhere.bind(query);
-
-        composite.filters.forEach(filter => {
-            if ((filter as CompositeFilterDescriptor).filters) {
-                query = whereFn(new Brackets(qb => this.#recursiveTransform(filter as CompositeFilterDescriptor, qb, joins)));
-            } else {
-                const { operator, field, value } = filter as FilterDescriptor;
-                if (typeof field === 'string' && typeof operator === 'string') {
-                    const resolvedField = this.#resolveField(field, mainAlias?.name ?? '', joins);
-                    const [condition, parameters] = this.#buildCondition(operator, resolvedField, value, ++this.#i);
-                    query = whereFn(condition, parameters);
-
-                }
-            }
-        });
-
-        return query;
-    }
-
+    /**
+     * Appends the filter to the WHERE clause of the query.
+     * @throws {QuerystringError} If a field or an operator of the filter is invalid.
+     */
     append<T extends ObjectLiteral>(query: SelectQueryBuilder<T>): SelectQueryBuilder<T> {
         this.#i = 0; // Reset counter
-        const joins = query.expressionMap.joinAttributes;
-        return this.#recursiveTransform(this.#composite, query, joins) as SelectQueryBuilder<T>;
+        const resolver = new FieldResolver(query, this.#cteAlias);
+        return this.#recursiveTransform(this.#composite, query, resolver) as SelectQueryBuilder<T>;
     }
 }

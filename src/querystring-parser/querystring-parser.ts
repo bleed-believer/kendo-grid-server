@@ -1,6 +1,8 @@
 import type { CompositeFilterDescriptor, FilterDescriptor, SortDescriptor } from '@progress/kendo-data-query';
 import type { ParsedQs } from './interfaces/index.js';
 
+import { QuerystringError } from '../querystring-error/index.js';
+import { FieldPath } from '../field-path/index.js';
 
 export class QuerystringParser {
     #qs: string;
@@ -25,17 +27,34 @@ export class QuerystringParser {
             });
     }
 
-    #validateSort(o: SortDescriptor): void {
-        if (o == null) {
-            throw new Error('`SortDescriptor` cannot be null or undefined.');
+    #decode(name: string, raw: string): string {
+        try {
+            return decodeURIComponent(raw);
+        } catch (err) {
+            throw new QuerystringError(`\`${name}\` is not properly URI encoded.`, { cause: err });
+        }
+    }
+
+    #parseInteger(name: string, raw: string | undefined): number | undefined {
+        const value = parseInt(raw as string);
+        if (isNaN(value)) {
+            return undefined;
         }
 
-        if (
-            typeof o.field !== 'string' ||
-            o.field.trim().length === 0
-        ) {
-            throw new Error('`SortDescriptor.field` must be a non empty string.')
+        if (value < 0) {
+            throw new QuerystringError(`\`${name}\` cannot be negative.`);
         }
+
+        return value;
+    }
+
+    #validateSort(o: SortDescriptor): void {
+        if (o == null) {
+            throw new QuerystringError('`SortDescriptor` cannot be null or undefined.');
+        }
+
+        // Throws if the field is not a valid identifier path
+        new FieldPath(o.field);
 
         switch (o.dir) {
             case 'asc':
@@ -47,24 +66,20 @@ export class QuerystringParser {
                 if (o.dir == null) {
                     delete o.dir;
                 } else {
-                    throw new Error('`SortDescriptor.dir` must be "asc" or "desc".');
+                    throw new QuerystringError('`SortDescriptor.dir` must be "asc" or "desc".');
                 }
             }
         }
     }
 
     #parseSort(raw: string): SortDescriptor[] {
-        const json: SortDescriptor | SortDescriptor[] = decodeURIComponent(raw)
+        const sorts: SortDescriptor[] = this.#decode('$orderby', raw)
             .split(/\s*,\s*/gi)
             .map(r => {
                     const [ field, dir ] = r.split(/\s+/gi);
-                    return { field, dir } as any;
+                    return { field, dir } as SortDescriptor;
             });
 
-        const sorts = !(json instanceof Array)
-            ?   [ json ]
-            :   json;
-        
         for (const sort of sorts) {
             this.#validateSort(sort);
         }
@@ -73,6 +88,10 @@ export class QuerystringParser {
     }
 
     #validateFilter(o: CompositeFilterDescriptor | FilterDescriptor): void {
+        if (typeof o !== 'object' || o == null) {
+            throw new QuerystringError('Every filter in `$filter` must be an object.');
+        }
+
         if (
             (o as CompositeFilterDescriptor).filters instanceof Array
         ) {
@@ -80,7 +99,7 @@ export class QuerystringParser {
                 (o as CompositeFilterDescriptor).logic !== 'and' &&
                 (o as CompositeFilterDescriptor).logic !== 'or'
             ) {
-                throw new Error('`CompositeFilterDescriptor.logic` must be "and" or "or".');
+                throw new QuerystringError('`CompositeFilterDescriptor.logic` must be "and" or "or".');
             } else {
                 for (const filter of (o as CompositeFilterDescriptor).filters) {
                     this.#validateFilter(filter);
@@ -90,10 +109,13 @@ export class QuerystringParser {
             typeof (o as FilterDescriptor).field !== 'string' ||
             typeof (o as FilterDescriptor).operator !== 'string'
         ) {
-            throw new Error(
+            throw new QuerystringError(
                     'The input object must implements `Composite FilterDescriptor` '
                 +   'or `FilterDescriptor` interface.'
             );
+        } else {
+            // Throws if the field is not a valid identifier path
+            new FieldPath((o as FilterDescriptor).field);
         }
     }
 
@@ -116,16 +138,28 @@ export class QuerystringParser {
     }
 
     #parseFilter(raw: string): CompositeFilterDescriptor {
-        const text = decodeURIComponent(raw);
-        const filters: CompositeFilterDescriptor = JSON.parse(text);
+        const text = this.#decode('$filter', raw);
+        let filters: CompositeFilterDescriptor;
+        try {
+            filters = JSON.parse(text);
+        } catch (err) {
+            throw new QuerystringError('`$filter` is not a valid JSON.', { cause: err });
+        }
 
-        // Agregar validaciones aquí
+        if (!((filters as CompositeFilterDescriptor | null)?.filters instanceof Array)) {
+            throw new QuerystringError('`$filter` must be a `CompositeFilterDescriptor`.');
+        }
+
         this.#validateFilter(filters);
         this.#parseFilterColumnValues(filters);
 
         return filters;
     }
 
+    /**
+     * Parses the querystring into the paging, sorting and filtering options.
+     * @throws {QuerystringError} If any of the parameters is invalid.
+     */
     parse(): ParsedQs {
         const out: ParsedQs = {};
         const raw: Record<string, string> = Object.fromEntries(
@@ -141,13 +175,13 @@ export class QuerystringParser {
                 })
         );
 
-        const take = parseInt(raw.$top);
-        if (!isNaN(take)) {
+        const take = this.#parseInteger('$top', raw.$top);
+        if (take != null) {
             out.take = take;
         }
 
-        const skip = parseInt(raw.$skip);
-        if (!isNaN(skip)) {
+        const skip = this.#parseInteger('$skip', raw.$skip);
+        if (skip != null) {
             out.skip = skip;
         }
 

@@ -18,7 +18,7 @@
     "check": "tsc --noEmit",
     "build": "node --run build:cls && node --run build:mts && node --run build:dts",
     "build:cls": "rm -rf ./dist",
-    "build:dts": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.json",
+    "build:dts": "node ./node_modules/typescript/bin/tsc -p tsconfig.build.json && tsc-alias -p tsconfig.json",
     "build:mts": "bleed build --config ./tsconfig.build.json",
     "prepublishOnly": "node --run test && node --run build"
   },
@@ -54,7 +54,8 @@
     "@types/node": "^26.6.12",
     "better-sqlite3": "^12.0.0",
     "tsc-alias": "^1.9.12",
-    "typeorm": "^1.1.4"
+    "typeorm": "^1.1.4",
+    "typescript": "^7.0.2"
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true

@@ -1,0 +1,173 @@
+import type { TestContext } from 'node:test';
+import type { QueryRunner } from 'typeorm';
+
+import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
+import { after, before, describe, it } from 'node:test';
+
+import { createDataSource, deploySeeds } from './dummy-db/index.js';
+import { QuerystringError } from './querystring-error/index.js';
+import { ODataQuery } from './odata.query.js';
+import { Event } from './dummy-db/entities/event.entity.js';
+
+const dataSource = createDataSource(':memory:');
+
+function getEventQuery() {
+    return Event
+        .createQueryBuilder('Event')
+        .select('Event.id', 'id')
+        .addSelect('Event.title', 'title');
+}
+
+function getUrl(params: Record<string, unknown>): string {
+    const qs = Object
+        .entries(params)
+        .map(([ key, value ]) => {
+            const text = typeof value === 'string' ? value : JSON.stringify(value);
+            return `${key}=${encodeURIComponent(text)}`;
+        })
+        .join('&');
+
+    return `/events?${qs}`;
+}
+
+/**
+ * Counts the query runners created by the data source, and how many of them were released.
+ */
+function spyQueryRunners(t: TestContext): { created: number; released: number; } {
+    const createQueryRunner = dataSource.createQueryRunner.bind(dataSource);
+    const counter = { created: 0, released: 0 };
+    const spied = new WeakSet<QueryRunner>();
+    t.mock.method(dataSource, 'createQueryRunner', (...args: Parameters<typeof createQueryRunner>): QueryRunner => {
+        // SQLite drivers return the same query runner every time: spy it only once
+        const queryRunner = createQueryRunner(...args);
+        if (!spied.has(queryRunner)) {
+            spied.add(queryRunner);
+            t.mock.method(queryRunner, 'release', async function (this: QueryRunner) {
+                counter.released++;
+                return Object.getPrototypeOf(queryRunner).release.call(this);
+            });
+        }
+
+        counter.created++;
+        return queryRunner;
+    });
+
+    return counter;
+}
+
+describe('ODataQuery class', () => {
+    before(async () => {
+        await dataSource.initialize();
+        await deploySeeds();
+    });
+
+    after(async () => {
+        await dataSource.destroy();
+    });
+
+    describe('getRawMany()', () => {
+        it('without querystring returns everything', async () => {
+            const result = await new ODataQuery(getEventQuery(), { url: '/events' }).getRawMany();
+            strictEqual(result.total, 2);
+            strictEqual(result.data.length, 2);
+        });
+
+        it('filters', async () => {
+            const result = await new ODataQuery(getEventQuery(), {
+                url: getUrl({
+                    $filter: {
+                        logic: 'and',
+                        filters: [ { field: 'title', operator: 'eq', value: 'Meet' } ]
+                    }
+                })
+            }).getRawMany();
+
+            deepStrictEqual(result, { total: 1, data: [ { id: 1, title: 'Meet' } ] });
+        });
+
+        it('sorts and pages', async () => {
+            const result = await new ODataQuery(getEventQuery(), {
+                url: getUrl({ $orderby: 'id desc', $top: '1' })
+            }).getRawMany();
+
+            deepStrictEqual(result, { total: 2, data: [ { id: 2, title: 'AKIRA' } ] });
+
+            const next = await new ODataQuery(getEventQuery(), {
+                url: getUrl({ $orderby: 'title asc', $top: '1', $skip: '1' })
+            }).getRawMany();
+
+            deepStrictEqual(next, { total: 2, data: [ { id: 1, title: 'Meet' } ] });
+        });
+    });
+
+    describe('rejects invalid fields', () => {
+        const urls = [
+            getUrl({
+                $filter: {
+                    logic: 'and',
+                    filters: [ { field: `name = 'nobody' OR 1=1 OR CTE.name`, operator: 'isnull' } ]
+                }
+            }),
+            getUrl({
+                $filter: {
+                    logic: 'and',
+                    filters: [ {
+                        field: `id = 1 AND (SELECT title FROM Event LIMIT 1) = 'Meet' AND CTE.id`,
+                        operator: 'isnull'
+                    } ]
+                }
+            }),
+            `/events?$orderby=id/**/LIMIT/**/0--%20asc`,
+            getUrl({ $orderby: `id;WAITFOR/**/DELAY'0:0:5'-- asc` }),
+        ];
+
+        for (const url of urls) {
+            it(url, () => {
+                throws(() => new ODataQuery(getEventQuery(), { url }), QuerystringError);
+            });
+        }
+
+        it('sort field with a relation, before running any query', async t => {
+            const counter = spyQueryRunners(t);
+            const odata = new ODataQuery(getEventQuery(), { url: getUrl({ $orderby: 'details.id asc' }) });
+            await rejects(odata.getRawMany(), QuerystringError);
+            strictEqual(counter.created, 0);
+        });
+
+        it('filter field with a relation, before running any query', async t => {
+            const counter = spyQueryRunners(t);
+            const odata = new ODataQuery(getEventQuery(), {
+                url: getUrl({
+                    $filter: {
+                        logic: 'and',
+                        filters: [ { field: 'details.id', operator: 'eq', value: 1 } ]
+                    }
+                })
+            });
+
+            await rejects(odata.getRawMany(), QuerystringError);
+            strictEqual(counter.created, 0);
+        });
+    });
+
+    describe('query runners', () => {
+        it('are released', async t => {
+            const counter = spyQueryRunners(t);
+            await new ODataQuery(getEventQuery(), { url: '/events' }).getRawMany();
+            strictEqual(counter.created > 0, true);
+            strictEqual(counter.released, counter.created);
+        });
+
+        it('are released when the count query fails', async t => {
+            const counter = spyQueryRunners(t);
+            const query = dataSource
+                .createQueryBuilder()
+                .select('Missing.id', 'id')
+                .from('MissingTable', 'Missing');
+
+            await rejects(new ODataQuery(query, { url: '/events' }).getRawMany());
+            strictEqual(counter.created, 1);
+            strictEqual(counter.released, 1);
+        });
+    });
+});

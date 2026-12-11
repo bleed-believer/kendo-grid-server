@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { describe, it } from 'node:test';
 
 import { ObjectMutator } from './object-mutator.js';
@@ -101,6 +101,49 @@ describe('ObjectMutator class', () => {
                     }
                 ]
             }
+        });
+    });
+
+    describe('prototype pollution', () => {
+        const paths = [
+            'where.__proto__.pwned',
+            '__proto__.pwned',
+            'order.constructor.prototype.pwned',
+            'where.prototype.pwned',
+        ];
+
+        for (const path of paths) {
+            it(`set("${path}") throws`, () => {
+                const mutator = new ObjectMutator<Record<string, unknown>>({});
+                throws(() => mutator.set(path, 'yes'));
+                strictEqual(({} as Record<string, unknown>).pwned, undefined);
+                strictEqual(Object.prototype.hasOwnProperty.call(Object.prototype, 'pwned'), false);
+            });
+
+            it(`get("${path}") throws`, () => {
+                const mutator = new ObjectMutator<Record<string, unknown>>({ where: {}, order: {} });
+                throws(() => mutator.get(path));
+            });
+        }
+
+        it('get() does not return inherited properties', () => {
+            const mutator = new ObjectMutator<Record<string, unknown>>({ where: {} });
+            strictEqual(mutator.get('where.toString'), undefined);
+            strictEqual(mutator.get('where.hasOwnProperty'), undefined);
+            strictEqual(mutator.get('missing.value'), undefined);
+        });
+
+        it('get() keeps null values', () => {
+            const mutator = new ObjectMutator<Record<string, unknown>>({ where: { name: null } });
+            strictEqual(mutator.get('where.name'), null);
+        });
+
+        it('set() shadows inherited properties instead of walking them', () => {
+            const mutator = new ObjectMutator<Record<string, unknown>>({ where: {} });
+            mutator.set('where.toString.pwned', 'yes');
+
+            strictEqual((Object.prototype.toString as unknown as Record<string, unknown>).pwned, undefined);
+            deepStrictEqual(mutator.value, { where: { toString: { pwned: 'yes' } } });
         });
     });
 });
