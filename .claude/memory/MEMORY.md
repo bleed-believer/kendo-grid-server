@@ -1,0 +1,1 @@
+- [Commit style](commit-style.md) — title ("Minor changes:" if unrelated, specific if related) + short dash list, one item per change

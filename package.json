@@ -1,0 +1,62 @@
+{
+  "name": "@bleed-believer/kendo-grid-server",
+  "version": "0.1.0",
+  "description": "Parses the querystrings built with @bleed-believer/kendo-grid-client fro TypeORM",
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "module": "./dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "test": "node --import @bleed-believer/cli --test \"./src/**/*.test.ts\"",
+    "check": "tsc --noEmit",
+    "build": "node --run build:cls && node --run build:mts && node --run build:dts",
+    "build:cls": "rm -rf ./dist",
+    "build:dts": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.json",
+    "build:mts": "bleed build --config ./tsconfig.build.json",
+    "prepublishOnly": "node --run test && node --run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sleep-written/bleed-believer.git"
+  },
+  "keywords": [
+    "typeorm",
+    "odata",
+    "kendo-ui",
+    "progress"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "author": "sleep-written",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/sleep-written/bleed-believer/issues"
+  },
+  "homepage": "https://github.com/sleep-written/bleed-believer#readme",
+  "dependencies": {
+    "@progress/kendo-data-query": "^1.7.0"
+  },
+  "peerDependencies": {
+    "typeorm": "^1.0.0 || ^1.1.0"
+  },
+  "gitHead": "5e16756e900279583c3aa44fa80e687787daa232",
+  "devDependencies": {
+    "@bleed-believer/cli": "^1.1.0",
+    "@types/better-sqlite3": "^7.0.0",
+    "@types/node": "^26.6.12",
+    "better-sqlite3": "^12.0.0",
+    "tsc-alias": "^1.9.12",
+    "typeorm": "^1.1.4"
+  },
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true
+  }
+}
