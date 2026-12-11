@@ -1,1 +1,3 @@
 - [Commit style](commit-style.md) — title ("Minor changes:" if unrelated, specific if related) + short dash list, one item per change
+- [Branching](branching.md) — commit directly on master until the first git tag exists; then ask
+- [Repo origin](repo-origin.md) — continues packages/kendo-grid-server from the bleed-believer monorepo; code identical to v0.1.0 (5e16756) at start
