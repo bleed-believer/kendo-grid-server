@@ -150,6 +150,44 @@ describe('ODataQuery class', () => {
         });
     });
 
+    describe('count query', () => {
+        it('is portable SQL, and its total is always a number', async t => {
+            const counts: string[] = [];
+            const createQueryRunner = dataSource.createQueryRunner.bind(dataSource);
+            t.mock.method(dataSource, 'createQueryRunner', (...args: Parameters<typeof createQueryRunner>): QueryRunner => {
+                const queryRunner = createQueryRunner(...args);
+                const query = Object.getPrototypeOf(queryRunner).query as QueryRunner['query'];
+                t.mock.method(queryRunner, 'query', async function (this: QueryRunner, ...args: Parameters<QueryRunner['query']>) {
+                    const [ sql, params ] = args;
+                    if (!sql.includes('COUNT(*)')) {
+                        return query.apply(this, args);
+                    }
+
+                    // Like the drivers that return COUNT(*) as a string (e.g. PostgreSQL)
+                    counts.push(sql);
+                    const [ row ] = await query.call(this, sql, params);
+                    return [ { total: String(row.total) } ];
+                });
+
+                return queryRunner;
+            });
+
+            const result = await new ODataQuery(getEventQuery(), {
+                url: getUrl({
+                    $filter: {
+                        logic: 'and',
+                        filters: [ { field: 'title', operator: 'eq', value: 'Meet' } ]
+                    }
+                })
+            }).getRawMany();
+
+            deepStrictEqual(result, { total: 1, data: [ { id: 1, title: 'Meet' } ] });
+            strictEqual(counts.length, 1);
+            strictEqual(/^SELECT COUNT\(\*\) AS total FROM \(.+\) CTE2$/s.test(counts[0]), true);
+            strictEqual(/--|\bWITH\b|;/i.test(counts[0]), false);
+        });
+    });
+
     describe('query runners', () => {
         it('are released', async t => {
             const counter = spyQueryRunners(t);

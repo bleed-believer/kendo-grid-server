@@ -85,17 +85,15 @@ export class ODataQuery<T extends ObjectLiteral> {
         const queryRunner = connection.createQueryRunner('slave');
         let total: number;
         try {
-            [{ total }] = await queryRunner.query(
-                `--sql
-                ;WITH
-                CTE2 AS (${rawQuery})
-
-                SELECT
-                    COUNT(*) AS total
-
-                FROM CTE2`,
+            // A derived table instead of a `WITH`: it works on every database (MySQL 5.7
+            // has no CTEs), and the alias is required by MySQL and SQL Server
+            const [ row ] = await queryRunner.query(
+                /* sql */ `SELECT COUNT(*) AS total FROM (${rawQuery}) CTE2`,
                 rawParam
-            ) as { total: number; }[];
+            ) as { total: number | string; }[];
+
+            // Some drivers return COUNT(*) as a string (e.g. `bigint` in PostgreSQL)
+            total = Number(row.total);
         } finally {
             await queryRunner.release();
         }
