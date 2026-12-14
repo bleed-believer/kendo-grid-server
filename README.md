@@ -28,7 +28,7 @@ Both classes read these parameters from the request URL (only `request.url` is u
 
 A `$top` or `$skip` that is not a number is ignored. Without `$top` there is no limit: every matching record is returned.
 
-Every page is a separate query, so paging needs a **total order** (no two rows in the same position): otherwise the database may return the rows in a different order on each query, and a row could show up in two pages or in none. When `$top` or `$skip` is used, `ODataEntity` appends the primary key of the entity to the sorting, and `ODataQuery` appends its `key` (see below).
+Every page is a separate query, so paging needs a **total order** (no two rows in the same position): otherwise the database may return the rows in a different order on each query, and a row could show up in two pages or in none. When `$top` or `$skip` is used, both classes append a `key` to the sorting (see the notes of each class below).
 
 ## Usage Example
 ### Entities
@@ -151,6 +151,10 @@ Notes:
 - `getMany()` modifies the find options object you pass to it: pass a new object on every call, not a shared one.
 - The filters are merged into `findOptions.where` as a single object, so filters on **different** fields are always combined with `AND`, even inside a composite with `logic: 'or'`. The `logic` of a composite is only used to combine several filters on the **same** field. If you need `OR` across different fields, use `ODataQuery`.
 - A sort without direction (`$orderby=text`) is ignored.
+- The fourth parameter (`key`) is the property, or array of properties, of the entity that identifies a row. When paging, it is appended (ascending) after the requested sorting, unless it is already sorted. Without `key`, the primary key of the entity is used. An entity without primary columns, like a `@ViewEntity`, is ordered by **all its columns**, in the order they are declared: this needs no setup, but every page sorts the whole view, and it fails on columns that the database cannot sort (`text`, `ntext`, `image` or `xml` in SQL Server, `json` in PostgreSQL). Pass a `key` with the columns of the view that identify a row to avoid both:
+  ```ts
+  const odataEntity = new ODataEntity(SalesView, dataSource, req, [ 'invoice', 'line' ]);
+  ```
 
 ## Filter operators
 | Operator           | `ODataQuery` | `ODataEntity` |

@@ -5,6 +5,7 @@ import { after, before, describe, it } from 'node:test';
 
 import { createDataSource, deploySeeds } from './dummy-db/index.js';
 import { QuerystringError } from './querystring-error/index.js';
+import { EventView } from './dummy-db/entities/event-view.entity.js';
 import { ODataEntity } from './odata.entity.js';
 import { Event } from './dummy-db/entities/event.entity.js';
 
@@ -47,13 +48,13 @@ function spyQueries(t: TestContext): { lastSelect(): string; } {
  * Gets the ids of the first 2 pages of 5 rows. Between both pages the database changes the
  * order of the queries without `ORDER BY` (like a new execution plan could do).
  */
-async function getTwoPages(getPage: (skip: number) => Promise<{ id: number; }[]>): Promise<number[]> {
+async function getTwoPages(getPage: (skip: number) => Promise<number[]>): Promise<number[]> {
     try {
         await dataSource.query('PRAGMA reverse_unordered_selects = OFF');
         const first = await getPage(0);
         await dataSource.query('PRAGMA reverse_unordered_selects = ON');
         const second = await getPage(5);
-        return [ ...first, ...second ].map(x => x.id);
+        return [ ...first, ...second ];
     } finally {
         await dataSource.query('PRAGMA reverse_unordered_selects = OFF');
     }
@@ -158,7 +159,7 @@ describe('ODataEntity class', () => {
                     url: getUrl({ $top: '5', $skip: String(skip) })
                 }).getMany({});
 
-                return result.data;
+                return result.data.map(x => x.id);
             });
 
             deepStrictEqual(ids, allIds);
@@ -194,7 +195,7 @@ describe('ODataEntity class', () => {
                     url: getUrl({ $top: '5', $skip: String(skip) })
                 }).getMany({ relations: { details: true } });
 
-                return result.data;
+                return result.data.map(x => x.id);
             });
 
             deepStrictEqual(ids, allIds);
@@ -206,6 +207,86 @@ describe('ODataEntity class', () => {
 
             strictEqual(result.data.length, 10);
             strictEqual(queries.lastSelect().includes('ORDER BY'), false);
+        });
+
+        it('with a key, orders by the key instead of the primary key', async t => {
+            const queries = spyQueries(t);
+            const result = await new ODataEntity(Event, dataSource, {
+                url: getUrl({ $orderby: 'title desc', $top: '3' })
+            }, [ 'description' ]).getMany({});
+
+            deepStrictEqual(result.data.map(x => x.id), [ 3, 4, 5 ]);
+            strictEqual(/ORDER BY "Event"\."title" DESC, "Event"\."description" ASC LIMIT 3$/.test(queries.lastSelect()), true);
+        });
+
+        it('rejects a key that is not a column', () => {
+            const request = { url: getUrl({ $top: '5' }) };
+            for (const key of [ 'nope', 'details', '__proto__', 'id; DROP TABLE Event' ]) {
+                throws(() => new ODataEntity(Event, dataSource, request, key), TypeError);
+            }
+
+            throws(() => new ODataEntity(Event, dataSource, request, [ 'id', 'nope' ]), TypeError);
+            assertCleanPrototype();
+        });
+
+        describe('of a view without primary columns', () => {
+            it('without sorting, orders by every column', async t => {
+                const queries = spyQueries(t);
+                const codes = await getTwoPages(async skip => {
+                    const result = await new ODataEntity(EventView, dataSource, {
+                        url: getUrl({ $top: '5', $skip: String(skip) })
+                    }).getMany({});
+
+                    return result.data.map(x => x.code);
+                });
+
+                deepStrictEqual(codes, [ 2, 1, 3, 4, 5, 6, 7, 8, 9, 10 ]);
+                strictEqual(
+                    /ORDER BY "EventView"\."title" ASC, "EventView"\."description" ASC, "EventView"\."code" ASC LIMIT 5 OFFSET 5$/
+                        .test(queries.lastSelect()),
+                    true
+                );
+            });
+
+            it('appends every other column after a sorting with ties', async t => {
+                const queries = spyQueries(t);
+                const codes = await getTwoPages(async skip => {
+                    const result = await new ODataEntity(EventView, dataSource, {
+                        url: getUrl({ $orderby: 'title desc', $top: '5', $skip: String(skip) })
+                    }).getMany({});
+
+                    return result.data.map(x => x.code);
+                });
+
+                deepStrictEqual(codes, [ 3, 4, 5, 6, 7, 8, 9, 10, 1, 2 ]);
+                strictEqual(
+                    /ORDER BY "EventView"\."title" DESC, "EventView"\."description" ASC, "EventView"\."code" ASC LIMIT 5 OFFSET 5$/
+                        .test(queries.lastSelect()),
+                    true
+                );
+            });
+
+            it('with a key, orders only by the key', async t => {
+                const queries = spyQueries(t);
+                const codes = await getTwoPages(async skip => {
+                    const result = await new ODataEntity(EventView, dataSource, {
+                        url: getUrl({ $top: '5', $skip: String(skip) })
+                    }, 'code').getMany({});
+
+                    return result.data.map(x => x.code);
+                });
+
+                deepStrictEqual(codes, allIds);
+                strictEqual(/ORDER BY "EventView"\."code" ASC LIMIT 5 OFFSET 5$/.test(queries.lastSelect()), true);
+            });
+
+            it('without paging, adds no order', async t => {
+                const queries = spyQueries(t);
+                const result = await new ODataEntity(EventView, dataSource, { url: '/events' }).getMany({});
+
+                strictEqual(result.data.length, 10);
+                strictEqual(queries.lastSelect().includes('ORDER BY'), false);
+            });
         });
     });
 });

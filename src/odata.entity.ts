@@ -21,8 +21,8 @@ import { switchFn } from './tool/switch-fn.js';
  */
 export class ODataEntity<T extends ObjectLiteral> {
     #queryBuilder: SelectQueryBuilder<T>;
-    #metadata: EntityMetadata;
     #parsedQs: ParsedQs;
+    #key: string[];
 
     /**
      * Initializes a new instance of the ODataEntity class with an entity constructor, 
@@ -33,34 +33,24 @@ export class ODataEntity<T extends ObjectLiteral> {
      * of the specified entity.
      * @param request - The Express request object, containing the URL from which query
      * string parameters are parsed.
+     * @param key - The property (or properties) of the entity that identify a row. When
+     * paging, they are appended (ascending) to the requested sorting, so every page is taken
+     * from the same order and no row is repeated or skipped between pages. Without it, the
+     * primary key is used, and an entity without primary columns (like a view) is ordered by
+     * all its columns, in the order they are declared.
      * @throws {QuerystringError} If the querystring of the request is invalid.
+     * @throws {TypeError} If a key is not a column of the entity.
      */
     constructor(
         entity: { new(): T },
         dataSource: DataSource,
         request: ExpressRequest,
+        key?: string | string[]
     ) {
         const repository: Repository<T> = dataSource.getRepository(entity);
+        this.#key = this.#resolveKey(repository.metadata, key);
         this.#queryBuilder = repository.createQueryBuilder();
-        this.#metadata = repository.metadata;
         this.#parsedQs = new QuerystringParser(request.url).parse();
-    }
-
-    /**
-     * Appends the primary key columns (ascending) to the sorting, unless they are already
-     * sorted. Paging needs a total order: otherwise the database may return the rows in a
-     * different order on every page, repeating some rows and skipping others.
-     *
-     * @param mutatorOptions - An instance of ObjectMutator that allows manipulation of
-     * FindManyOptions.
-     */
-    #appendPrimaryKeys(mutatorOptions: ObjectMutator<FindManyOptions<T>>): void {
-        for (const { propertyPath } of this.#metadata.primaryColumns) {
-            const orderField = `order.${propertyPath}`;
-            if (mutatorOptions.get(orderField) === undefined) {
-                mutatorOptions.set(orderField, 'ASC');
-            }
-        }
     }
 
     /**
@@ -115,6 +105,50 @@ export class ODataEntity<T extends ObjectLiteral> {
     }
 
     /**
+     * Gets the property paths that give the rows a total order: the given key, or else the
+     * primary key, or else (an entity without primary columns, like a view) every column in
+     * the order they are declared.
+     *
+     * @param metadata - The metadata of the entity.
+     * @param key - The property (or properties) given by the caller, if any.
+     * @throws {TypeError} If a key is not a column of the entity.
+     */
+    #resolveKey(metadata: EntityMetadata, key?: string | string[]): string[] {
+        const columns = metadata.columns.filter(x => !x.relationMetadata && !x.isVirtualProperty);
+        const fields = Array.isArray(key) ? key : key != null ? [ key ] : [];
+        if (fields.length > 0) {
+            return fields.map(field => {
+                const column = columns.find(x => x.propertyPath === field);
+                if (!column) {
+                    throw new TypeError(`The key "${field}" is not a column of the entity "${metadata.name}".`);
+                }
+
+                return column.propertyPath;
+            });
+        }
+
+        return (metadata.primaryColumns.length > 0 ? metadata.primaryColumns : columns)
+            .map(x => x.propertyPath);
+    }
+
+    /**
+     * Appends the key (ascending) to the sorting, unless it is already sorted. Paging needs a
+     * total order: otherwise the database may return the rows in a different order on every
+     * page, repeating some rows and skipping others.
+     *
+     * @param mutatorOptions - An instance of ObjectMutator that allows manipulation of
+     * FindManyOptions.
+     */
+    #appendKey(mutatorOptions: ObjectMutator<FindManyOptions<T>>): void {
+        for (const propertyPath of this.#key) {
+            const orderField = `order.${propertyPath}`;
+            if (mutatorOptions.get(orderField) === undefined) {
+                mutatorOptions.set(orderField, 'ASC');
+            }
+        }
+    }
+
+    /**
      * Retrieves many entities based on the parsed query string parameters and the provided
      * find options. This method applies filtering, sorting, and pagination logic before
      * executing the query and returning the results along with the total count.
@@ -138,7 +172,7 @@ export class ODataEntity<T extends ObjectLiteral> {
         });
 
         if (take || skip) {
-            this.#appendPrimaryKeys(mutatorOptions);
+            this.#appendKey(mutatorOptions);
         }
 
         let qb = this.#queryBuilder.setFindOptions(mutatorOptions.value);
