@@ -28,6 +28,8 @@ Both classes read these parameters from the request URL (only `request.url` is u
 
 A `$top` or `$skip` that is not a number is ignored. Without `$top` there is no limit: every matching record is returned.
 
+Every page is a separate query, so paging needs a **total order** (no two rows in the same position): otherwise the database may return the rows in a different order on each query, and a row could show up in two pages or in none. When `$top` or `$skip` is used, `ODataEntity` appends the primary key of the entity to the sorting, and `ODataQuery` appends its `key` (see below).
+
 ## Usage Example
 ### Entities
 Define your entities as you normally would with TypeORM. Here's an example with `Category` and `Dummy` entities:
@@ -90,7 +92,7 @@ app.get('/dummy', async (req, res) => {
     const odata = new ODataQuery(query, req, {
         // Optional: transforms the value of the filters of the "date" column
         date: v => v != null ? new Date(v) : v
-    });
+    }, 'id');
 
     const result = await odata.getRawMany();
     res.json(result);
@@ -103,6 +105,7 @@ app.listen(8080, () => {
 
 Notes:
 - The third parameter (`filterColumnParsers`) maps a field name to a function that transforms the `value` of every filter on that field before it is used.
+- The fourth parameter (`key`) is the column, or array of columns, of your query that identifies a row. When paging, it is appended (ascending) after the requested sorting, unless it is already sorted. Without `key`, a page requested without sorting is ordered by the first column of your query (`ORDER BY 1`), which is only stable if that column is unique, and a sorting by non-unique columns can still repeat or skip rows between pages. Pass `undefined` as the third parameter if you only need the `key`.
 - A sort without direction (`$orderby=text`) is ascending.
 - The parameters of your query are kept. Don't add `ORDER BY`, `LIMIT` or `OFFSET` to it: use `$orderby`, `$top` and `$skip` instead (the outer query does not keep the order of the subquery, and SQL Server rejects an `ORDER BY` in a subquery).
 

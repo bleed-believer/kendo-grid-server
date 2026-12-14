@@ -19,6 +19,7 @@ import { FieldPath } from './field-path/index.js';
 export class ODataQuery<T extends ObjectLiteral> {
     #query: SelectQueryBuilder<T>;
     #parsedQs: ParsedQs;
+    #key: string[];
 
     /**
      * Initializes a new instance of the OData class with a TypeORM query builder, the
@@ -31,13 +32,29 @@ export class ODataQuery<T extends ObjectLiteral> {
      * string parameters are parsed.
      * @param filterColumnParsers - An optional object mapping column names to custom
      * parsing functions, allowing for complex filter logic on specific columns.
+     * @param key - The column (or columns) of the query that identify a row. When paging,
+     * they are appended (ascending) to the requested sorting, so every page is taken from
+     * the same order and no row is repeated or skipped between pages. Without it, a page
+     * request with no sorting is ordered by the first column (`ORDER BY 1`).
      * @throws {QuerystringError} If the querystring of the request is invalid.
+     * @throws {TypeError} If a key is not a valid column name.
      */
     constructor(
         query: SelectQueryBuilder<T>,
         request: ExpressRequest,
-        filterColumnParsers?: Record<string, (v: any) => any>
+        filterColumnParsers?: Record<string, (v: any) => any>,
+        key?: string | string[]
     ) {
+        this.#key = (Array.isArray(key) ? key : key != null ? [ key ] : [])
+            .map(field => {
+                try {
+                    const [ name ] = new FieldPath(field, 1).segments;
+                    return name;
+                } catch (err) {
+                    throw new TypeError(`The key "${field}" is not a valid column name.`, { cause: err });
+                }
+            });
+
         this.#query = query;
         this.#parsedQs = new QuerystringParser(
             request.url,
@@ -65,10 +82,25 @@ export class ODataQuery<T extends ObjectLiteral> {
         const orderBy = (sort ?? []).map(({ field, dir }) => {
             const [ name ] = new FieldPath(field, 1).segments;
             return {
+                name,
                 sort: `CTE.${connection.driver.escape(name)}`,
                 order: dir?.toUpperCase() as 'ASC' | 'DESC' | undefined
             };
         });
+
+        // Paging needs a total order: otherwise the database may return the rows in a
+        // different order on every page, repeating some rows and skipping others
+        if (take || skip) {
+            for (const name of this.#key) {
+                if (!orderBy.some(x => x.name === name)) {
+                    orderBy.push({ name, sort: `CTE.${connection.driver.escape(name)}`, order: 'ASC' });
+                }
+            }
+
+            if (orderBy.length === 0) {
+                orderBy.push({ name: '1', sort: '1', order: 'ASC' });
+            }
+        }
 
         let selectQuery = connection
             .createQueryBuilder()

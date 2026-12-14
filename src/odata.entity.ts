@@ -1,4 +1,4 @@
-import type { DataSource, FindManyOptions, ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
+import type { DataSource, EntityMetadata, FindManyOptions, ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
 import type { CompositeFilterDescriptor, FilterDescriptor } from '@progress/kendo-data-query';
 import type { GridView, ExpressRequest } from './interfaces/index.js';
 import type { ParsedQs } from './querystring-parser/index.js';
@@ -21,6 +21,7 @@ import { switchFn } from './tool/switch-fn.js';
  */
 export class ODataEntity<T extends ObjectLiteral> {
     #queryBuilder: SelectQueryBuilder<T>;
+    #metadata: EntityMetadata;
     #parsedQs: ParsedQs;
 
     /**
@@ -41,7 +42,25 @@ export class ODataEntity<T extends ObjectLiteral> {
     ) {
         const repository: Repository<T> = dataSource.getRepository(entity);
         this.#queryBuilder = repository.createQueryBuilder();
+        this.#metadata = repository.metadata;
         this.#parsedQs = new QuerystringParser(request.url).parse();
+    }
+
+    /**
+     * Appends the primary key columns (ascending) to the sorting, unless they are already
+     * sorted. Paging needs a total order: otherwise the database may return the rows in a
+     * different order on every page, repeating some rows and skipping others.
+     *
+     * @param mutatorOptions - An instance of ObjectMutator that allows manipulation of
+     * FindManyOptions.
+     */
+    #appendPrimaryKeys(mutatorOptions: ObjectMutator<FindManyOptions<T>>): void {
+        for (const { propertyPath } of this.#metadata.primaryColumns) {
+            const orderField = `order.${propertyPath}`;
+            if (mutatorOptions.get(orderField) === undefined) {
+                mutatorOptions.set(orderField, 'ASC');
+            }
+        }
     }
 
     /**
@@ -117,6 +136,10 @@ export class ODataEntity<T extends ObjectLiteral> {
                 mutatorOptions.set(`order.${field}`, dir);
             }
         });
+
+        if (take || skip) {
+            this.#appendPrimaryKeys(mutatorOptions);
+        }
 
         let qb = this.#queryBuilder.setFindOptions(mutatorOptions.value);
         if (typeof take === 'number') {
