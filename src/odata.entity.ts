@@ -1,6 +1,6 @@
 import type { DataSource, EntityMetadata, FindManyOptions, ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
 import type { CompositeFilterDescriptor, FilterDescriptor } from '@progress/kendo-data-query';
-import type { GridView, ExpressRequest } from './interfaces/index.js';
+import type { GridView, ExpressRequest, ODataEntityOptions } from './interfaces/index.js';
 import type { ParsedQs } from './querystring-parser/index.js';
 
 import { And, Equal, IsNull, LessThan, LessThanOrEqual, Like, MoreThan, MoreThanOrEqual, Not, Or } from 'typeorm';
@@ -33,11 +33,16 @@ export class ODataEntity<T extends ObjectLiteral> {
      * of the specified entity.
      * @param request - The Express request object, containing the URL from which query
      * string parameters are parsed.
-     * @param key - The property (or properties) of the entity that identify a row. When
-     * paging, they are appended (ascending) to the requested sorting, so every page is taken
-     * from the same order and no row is repeated or skipped between pages. Without it, the
-     * primary key is used, and an entity without primary columns (like a view) is ordered by
-     * all its columns, in the order they are declared.
+     * @param options - Optional settings:
+     * - `parser`: maps property names of the entity to functions that transform
+     *   the `value` of every filter on that property before it is used. The properties of a
+     *   relation are nested: `{ details: { date: v => new Date(v) } }` applies to the
+     *   filters on `details.date`.
+     * - `key`: the property (or properties) of the entity that identify a row. When paging,
+     *   they are appended (ascending) to the requested sorting, so every page is taken from
+     *   the same order and no row is repeated or skipped between pages. Without it, the
+     *   primary key is used, and an entity without primary columns (like a view) is ordered
+     *   by all its columns, in the order they are declared.
      * @throws {QuerystringError} If the querystring of the request is invalid.
      * @throws {TypeError} If a key is not a column of the entity.
      */
@@ -45,12 +50,15 @@ export class ODataEntity<T extends ObjectLiteral> {
         entity: { new(): T },
         dataSource: DataSource,
         request: ExpressRequest,
-        key?: string | string[]
+        options?: ODataEntityOptions<T>
     ) {
         const repository: Repository<T> = dataSource.getRepository(entity);
-        this.#key = this.#resolveKey(repository.metadata, key);
+        this.#key = this.#resolveKey(repository.metadata, options?.key);
         this.#queryBuilder = repository.createQueryBuilder();
-        this.#parsedQs = new QuerystringParser(request.url).parse();
+        this.#parsedQs = new QuerystringParser(
+            request.url,
+            options?.parser
+        ).parse();
     }
 
     /**

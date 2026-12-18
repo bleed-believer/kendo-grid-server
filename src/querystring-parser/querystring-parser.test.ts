@@ -1,3 +1,4 @@
+import type { FilterColumnParser } from '../interfaces/index.js';
 import type { ParsedQs } from './interfaces/index.js';
 
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
@@ -8,7 +9,7 @@ import { QuerystringParser } from './querystring-parser.js';
 
 interface ParseTestOptions {
     skip?: boolean;
-    columns?: Record<string, (v: unknown) => unknown>;
+    columns?: FilterColumnParser;
 }
 
 function buildQuerystringTest(
@@ -129,6 +130,35 @@ describe('QuerystringParser class', () => {
                 }
             }
         );
+    });
+
+    describe('parse() with nested parsers', () => {
+        const filter = (field: string) => ({
+            logic: 'and',
+            filters: [ { field, operator: 'eq', value: 'x' } ]
+        });
+
+        const columns: FilterColumnParser = {
+            date: v => `date:${v}`,
+            details: { date: v => `details.date:${v}` }
+        };
+
+        it('uses the parser of a nested field', () => {
+            const result = new QuerystringParser(`path?${filterQs(filter('details.date'))}`, columns).parse();
+            deepStrictEqual(result.filter?.filters, [ { field: 'details.date', operator: 'eq', value: 'details.date:x' } ]);
+        });
+
+        it('uses the parser of a field with 1 segment', () => {
+            const result = new QuerystringParser(`path?${filterQs(filter('date'))}`, columns).parse();
+            deepStrictEqual(result.filter?.filters, [ { field: 'date', operator: 'eq', value: 'date:x' } ]);
+        });
+
+        for (const field of [ 'details', 'date.year', 'details.date.year', 'details.other', 'toString', 'details.toString' ]) {
+            it(`does not use any parser for "${field}"`, () => {
+                const result = new QuerystringParser(`path?${filterQs(filter(field))}`, columns).parse();
+                deepStrictEqual(result.filter?.filters, [ { field, operator: 'eq', value: 'x' } ]);
+            });
+        }
     });
 
     describe('parse() with valid unicode fields', () => {

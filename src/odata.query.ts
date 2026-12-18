@@ -1,5 +1,5 @@
 import type { ObjectLiteral, SelectQueryBuilder } from 'typeorm';
-import type { GridView, ExpressRequest } from './interfaces/index.js';
+import type { GridView, ExpressRequest, ODataQueryOptions } from './interfaces/index.js';
 import type { ParsedQs } from './querystring-parser/index.js';
 
 import { QuerystringParser } from './querystring-parser/querystring-parser.js';
@@ -23,28 +23,29 @@ export class ODataQuery<T extends ObjectLiteral> {
 
     /**
      * Initializes a new instance of the OData class with a TypeORM query builder, the
-     * Express request object, and an optional map of filter column parsers for custom
-     * filter parsing logic.
+     * Express request object, and optional settings.
      * 
      * @param query - The TypeORM SelectQueryBuilder instance used to build and execute
      * database queries for the specified entity.
      * @param request - The Express request object, containing the URL from which query
      * string parameters are parsed.
-     * @param filterColumnParsers - An optional object mapping column names to custom
-     * parsing functions, allowing for complex filter logic on specific columns.
-     * @param key - The column (or columns) of the query that identify a row. When paging,
-     * they are appended (ascending) to the requested sorting, so every page is taken from
-     * the same order and no row is repeated or skipped between pages. Without it, a page
-     * request with no sorting is ordered by the first column (`ORDER BY 1`).
+     * @param options - Optional settings:
+     * - `parser`: maps the column names of the query (the aliases of its select) to
+     *   functions that transform the `value` of every filter on that column before it is
+     *   used. It is a flat object: `{ date: v => new Date(v) }`.
+     * - `key`: the column (or columns) of the query that identify a row. When paging, they
+     *   are appended (ascending) to the requested sorting, so every page is taken from the
+     *   same order and no row is repeated or skipped between pages. Without it, a page
+     *   request with no sorting is ordered by the first column (`ORDER BY 1`).
      * @throws {QuerystringError} If the querystring of the request is invalid.
      * @throws {TypeError} If a key is not a valid column name.
      */
     constructor(
         query: SelectQueryBuilder<T>,
         request: ExpressRequest,
-        filterColumnParsers?: Record<string, (v: any) => any>,
-        key?: string | string[]
+        options?: ODataQueryOptions
     ) {
+        const key = options?.key;
         this.#key = (Array.isArray(key) ? key : key != null ? [ key ] : [])
             .map(field => {
                 try {
@@ -58,7 +59,7 @@ export class ODataQuery<T extends ObjectLiteral> {
         this.#query = query;
         this.#parsedQs = new QuerystringParser(
             request.url,
-            filterColumnParsers
+            options?.parser
         ).parse();
     }
 

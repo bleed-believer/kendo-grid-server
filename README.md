@@ -91,8 +91,12 @@ app.get('/dummy', async (req, res) => {
 
     const odata = new ODataQuery(query, req, {
         // Optional: transforms the value of the filters of the "date" column
-        date: v => v != null ? new Date(v) : v
-    }, 'id');
+        parser: {
+            date: v => v != null ? new Date(v) : v
+        },
+        // Optional: the column that identifies a row
+        key: 'id'
+    });
 
     const result = await odata.getRawMany();
     res.json(result);
@@ -104,8 +108,9 @@ app.listen(8080, () => {
 ```
 
 Notes:
-- The third parameter (`filterColumnParsers`) maps a field name to a function that transforms the `value` of every filter on that field before it is used.
-- The fourth parameter (`key`) is the column, or array of columns, of your query that identifies a row. When paging, it is appended (ascending) after the requested sorting, unless it is already sorted. Without `key`, a page requested without sorting is ordered by the first column of your query (`ORDER BY 1`), which is only stable if that column is unique, and a sorting by non-unique columns can still repeat or skip rows between pages. Pass `undefined` as the third parameter if you only need the `key`.
+- The third parameter is an optional object of options (its type is exported as `ODataQueryOptions`):
+  - `parser` maps a column name (an alias of the select of your query) to a function that transforms the `value` of every filter on that column before it is used. It is a flat object: the columns of the query are its aliases, not the properties of the entity.
+  - `key` is the column, or array of columns, of your query that identifies a row. When paging, it is appended (ascending) after the requested sorting, unless it is already sorted. Without `key`, a page requested without sorting is ordered by the first column of your query (`ORDER BY 1`), which is only stable if that column is unique, and a sorting by non-unique columns can still repeat or skip rows between pages.
 - A sort without direction (`$orderby=text`) is ascending.
 - The parameters of your query are kept. Don't add `ORDER BY`, `LIMIT` or `OFFSET` to it: use `$orderby`, `$top` and `$skip` instead (the outer query does not keep the order of the subquery, and SQL Server rejects an `ORDER BY` in a subquery).
 
@@ -151,10 +156,20 @@ Notes:
 - `getMany()` modifies the find options object you pass to it: pass a new object on every call, not a shared one.
 - The filters are merged into `findOptions.where` as a single object, so filters on **different** fields are always combined with `AND`, even inside a composite with `logic: 'or'`. The `logic` of a composite is only used to combine several filters on the **same** field. If you need `OR` across different fields, use `ODataQuery`.
 - A sort without direction (`$orderby=text`) is ignored.
-- The fourth parameter (`key`) is the property, or array of properties, of the entity that identifies a row. When paging, it is appended (ascending) after the requested sorting, unless it is already sorted. Without `key`, the primary key of the entity is used. An entity without primary columns, like a `@ViewEntity`, is ordered by **all its columns**, in the order they are declared: this needs no setup, but every page sorts the whole view, and it fails on columns that the database cannot sort (`text`, `ntext`, `image` or `xml` in SQL Server, `json` in PostgreSQL). Pass a `key` with the columns of the view that identify a row to avoid both:
-  ```ts
-  const odataEntity = new ODataEntity(SalesView, dataSource, req, [ 'invoice', 'line' ]);
-  ```
+- The fourth parameter is an optional object of options, like the third parameter of `ODataQuery` (its type is exported as `ODataEntityOptions<T>`):
+  - `parser` maps a property name to a function that transforms the `value` of every filter on that property before it is used. The properties of a relation are nested, and the object is typed by the entity (its type is exported as `FilterColumnParser<T>`): a misspelled property, or a function where a relation goes, does not compile.
+    ```ts
+    const odataEntity = new ODataEntity(Dummy, dataSource, req, {
+        parser: {
+            date: v => v != null ? new Date(v) : v,
+            category: { cod: v => typeof v === 'string' ? v.toUpperCase() : v }
+        }
+    });
+    ```
+  - `key` is the property, or array of properties, of the entity that identifies a row. When paging, it is appended (ascending) after the requested sorting, unless it is already sorted. Without `key`, the primary key of the entity is used. An entity without primary columns, like a `@ViewEntity`, is ordered by **all its columns**, in the order they are declared: this needs no setup, but every page sorts the whole view, and it fails on columns that the database cannot sort (`text`, `ntext`, `image` or `xml` in SQL Server, `json` in PostgreSQL). Pass a `key` with the columns of the view that identify a row to avoid both:
+    ```ts
+    const odataEntity = new ODataEntity(SalesView, dataSource, req, { key: [ 'invoice', 'line' ] });
+    ```
 
 ## Filter operators
 | Operator           | `ODataQuery` | `ODataEntity` |
@@ -205,6 +220,7 @@ A querystring is invalid when:
 - `$orderby` has a direction other than `asc` or `desc`.
 - A field name in `$filter` or `$orderby` is not valid (see below).
 - With `ODataQuery`, a filter uses an unsupported operator (see the table above).
+- A function of the `parser` option throws a `QuerystringError` (e.g. a date filter whose `value` is not a date). It runs when the class is created, like the rest of the validation.
 
 ### Field names
 Every field name is a list of segments separated by `.` (e.g. `name` or `category.descript`). Each segment must start with a letter or `_`, followed by letters, digits or `_` (non-ASCII letters such as `ñ` or `á` are allowed). The segments `__proto__`, `constructor` and `prototype` are not allowed.
@@ -213,3 +229,17 @@ Besides that:
 - `ODataQuery.getRawMany()` only accepts fields with 1 segment: the name of a column of the query, as it appears in its `SELECT`. A field with more segments makes it throw a `QuerystringError`.
 - `ODataQuery.getRawMany()` quotes the field names with the database driver (e.g. `"name"` in PostgreSQL, `[name]` in SQL Server). **In PostgreSQL, quoted identifiers are case sensitive**: the frontend must send the field name with the same case as the column alias in your query (an unquoted alias such as `AS title` is stored in lowercase).
 - `ODataEntity` passes the field names to TypeORM as property paths. A valid name that is not a property of the entity (or of its relations) is rejected by TypeORM with its own error (`EntityPropertyNotFoundError`), not with a `QuerystringError`.
+
+## Migrating from 0.3
+In 0.4 the `key` (and, in `ODataQuery`, the filter parsers) moved into an object of options, the last parameter of both classes:
+```ts
+// 0.3
+new ODataQuery(query, req, { date: toDate }, 'id');
+new ODataEntity(Dummy, dataSource, req, 'id');
+
+// 0.4
+new ODataQuery(query, req, { parser: { date: toDate }, key: 'id' });
+new ODataEntity(Dummy, dataSource, req, { key: 'id' });
+```
+
+`ODataEntity` also takes a `parser` now. Its relations are nested (`{ category: { cod: fn } }`): a key with a dot (`'category.cod'`) is not used.

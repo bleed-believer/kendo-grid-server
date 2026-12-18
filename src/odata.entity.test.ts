@@ -109,6 +109,47 @@ describe('ODataEntity class', () => {
 
             deepStrictEqual(result.data.map(x => x.title), [ 'Meet' ]);
         });
+
+        it('transforms the filter values with a parser', async () => {
+            const calls: unknown[] = [];
+            const result = await new ODataEntity(Event, dataSource, {
+                url: getUrl({
+                    $filter: {
+                        logic: 'and',
+                        filters: [
+                            { field: 'title', operator: 'eq', value: 'meet' },
+                            { field: 'details.description', operator: 'contains', value: 'DRAWING' },
+                        ]
+                    }
+                })
+            }, {
+                parser: {
+                    title: v => { calls.push(v); return String(v).replace(/^./, x => x.toUpperCase()); },
+                    details: { description: v => String(v).toLowerCase() },
+                }
+            }).getMany({});
+
+            deepStrictEqual(calls, [ 'meet' ]);
+            deepStrictEqual(result.data.map(x => x.title), [ 'Meet' ]);
+        });
+
+        it('uses a parser together with a key', async () => {
+            const result = await new ODataEntity(Event, dataSource, {
+                url: getUrl({
+                    $filter: {
+                        logic: 'and',
+                        filters: [ { field: 'title', operator: 'eq', value: 'akira' } ]
+                    },
+                    $top: '1'
+                })
+            }, {
+                parser: { title: v => String(v).toUpperCase() },
+                key: 'description'
+            }).getMany({});
+
+            strictEqual(result.total, 1);
+            deepStrictEqual(result.data.map(x => x.title), [ 'AKIRA' ]);
+        });
     });
 
     describe('rejects prototype pollution', () => {
@@ -213,7 +254,7 @@ describe('ODataEntity class', () => {
             const queries = spyQueries(t);
             const result = await new ODataEntity(Event, dataSource, {
                 url: getUrl({ $orderby: 'title desc', $top: '3' })
-            }, [ 'description' ]).getMany({});
+            }, { key: [ 'description' ] }).getMany({});
 
             deepStrictEqual(result.data.map(x => x.id), [ 3, 4, 5 ]);
             strictEqual(/ORDER BY "Event"\."title" DESC, "Event"\."description" ASC LIMIT 3$/.test(queries.lastSelect()), true);
@@ -222,10 +263,10 @@ describe('ODataEntity class', () => {
         it('rejects a key that is not a column', () => {
             const request = { url: getUrl({ $top: '5' }) };
             for (const key of [ 'nope', 'details', '__proto__', 'id; DROP TABLE Event' ]) {
-                throws(() => new ODataEntity(Event, dataSource, request, key), TypeError);
+                throws(() => new ODataEntity(Event, dataSource, request, { key }), TypeError);
             }
 
-            throws(() => new ODataEntity(Event, dataSource, request, [ 'id', 'nope' ]), TypeError);
+            throws(() => new ODataEntity(Event, dataSource, request, { key: [ 'id', 'nope' ] }), TypeError);
             assertCleanPrototype();
         });
 
@@ -271,7 +312,7 @@ describe('ODataEntity class', () => {
                 const codes = await getTwoPages(async skip => {
                     const result = await new ODataEntity(EventView, dataSource, {
                         url: getUrl({ $top: '5', $skip: String(skip) })
-                    }, 'code').getMany({});
+                    }, { key: 'code' }).getMany({});
 
                     return result.data.map(x => x.code);
                 });

@@ -1,4 +1,5 @@
 import type { CompositeFilterDescriptor, FilterDescriptor, SortDescriptor } from '@progress/kendo-data-query';
+import type { FilterColumnParser, ValueParser } from '../interfaces/index.js';
 import type { ParsedQs } from './interfaces/index.js';
 
 import { QuerystringError } from '../querystring-error/index.js';
@@ -6,7 +7,7 @@ import { FieldPath } from '../field-path/index.js';
 
 export class QuerystringParser {
     #qs: string;
-    #filterColumnParsers = new Map<any, (v: any) => any>();
+    #filterColumnParsers: FilterColumnParser;
 
     get querystring(): string {
         return this.#qs;
@@ -14,17 +15,31 @@ export class QuerystringParser {
 
     constructor(
         url: string,
-        filterColumnParsers?: Record<string, (v: any) => any>
+        filterColumnParsers?: FilterColumnParser
     ) {
         this.#qs = url.includes('?')
             ?   url.replace(/^[^?]+\?+/gi, '')
             :   '';
 
-        Object
-            .entries(filterColumnParsers ?? {})
-            .forEach(([ key, value ]) => {
-                this.#filterColumnParsers.set(key, value);
-            });
+        this.#filterColumnParsers = filterColumnParsers ?? {};
+    }
+
+    /**
+     * Gets the parser of a field, walking its segments through the nested parsers. Only
+     * own properties are walked, so a field like `toString` never gets an inherited
+     * function.
+     */
+    #getFilterColumnParser(field: string): ValueParser | undefined {
+        let node: FilterColumnParser | ValueParser | undefined = this.#filterColumnParsers;
+        for (const segment of field.split('.')) {
+            if (typeof node !== 'object' || node == null || !Object.hasOwn(node, segment)) {
+                return undefined;
+            }
+
+            node = node[segment];
+        }
+
+        return typeof node === 'function' ? node : undefined;
     }
 
     #decode(name: string, raw: string): string {
@@ -130,7 +145,7 @@ export class QuerystringParser {
             typeof (o as FilterDescriptor).operator === 'string'
         ) {
             // Buscar el parseador para el filtro
-            const parser = this.#filterColumnParsers.get((o as FilterDescriptor).field);
+            const parser = this.#getFilterColumnParser((o as FilterDescriptor).field as string);
             if (parser) {
                 (o as FilterDescriptor).value = parser((o as FilterDescriptor).value);
             }

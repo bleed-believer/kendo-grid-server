@@ -114,6 +114,26 @@ describe('ODataQuery class', () => {
             deepStrictEqual(result, { total: 1, data: [ { id: 1, title: 'Meet' } ] });
         });
 
+        it('transforms the filter values with a parser of the aliases', async () => {
+            const query = Event
+                .createQueryBuilder('Event')
+                .select('Event.id', 'id')
+                .addSelect('Event.title', 'name');
+
+            const result = await new ODataQuery(query, {
+                url: getUrl({
+                    $filter: {
+                        logic: 'and',
+                        filters: [ { field: 'name', operator: 'eq', value: 'akira' } ]
+                    }
+                })
+            }, {
+                parser: { name: v => String(v).toUpperCase() }
+            }).getRawMany();
+
+            deepStrictEqual(result, { total: 1, data: [ { id: 2, name: 'AKIRA' } ] });
+        });
+
         it('sorts and pages', async () => {
             const result = await new ODataQuery(getEventQuery(), {
                 url: getUrl({ $orderby: 'id desc', $top: '1' })
@@ -272,7 +292,7 @@ describe('ODataQuery class', () => {
             const ids = await getTwoPages(async skip => {
                 const result = await new ODataQuery(getEventQuery(), {
                     url: getUrl({ $top: '5', $skip: String(skip) })
-                }, undefined, 'id').getRawMany<{ id: number; }>();
+                }, { key: 'id' }).getRawMany<{ id: number; }>();
 
                 return result.data;
             });
@@ -285,7 +305,7 @@ describe('ODataQuery class', () => {
             const queries = spyQueries(t);
             const result = await new ODataQuery(getEventQuery(), {
                 url: getUrl({ $orderby: 'title desc', $top: '5' })
-            }, undefined, [ 'id' ]).getRawMany<{ id: number; }>();
+            }, { key: [ 'id' ] }).getRawMany<{ id: number; }>();
 
             deepStrictEqual(result.data.map(x => x.id), [ 3, 4, 5, 6, 7 ]);
             strictEqual(/ORDER BY CTE\."title" DESC, CTE\."id" ASC LIMIT 5$/.test(queries.lastSelect()), true);
@@ -295,7 +315,7 @@ describe('ODataQuery class', () => {
             const queries = spyQueries(t);
             const result = await new ODataQuery(getEventQuery(), {
                 url: getUrl({ $orderby: 'id desc', $skip: '7' })
-            }, undefined, 'id').getRawMany<{ id: number; }>();
+            }, { key: 'id' }).getRawMany<{ id: number; }>();
 
             deepStrictEqual(result.data.map(x => x.id), [ 3, 2, 1 ]);
             strictEqual(/ORDER BY CTE\."id" DESC LIMIT -1 OFFSET 7$/.test(queries.lastSelect()), true);
@@ -303,7 +323,7 @@ describe('ODataQuery class', () => {
 
         it('without paging, adds no order', async t => {
             const queries = spyQueries(t);
-            const result = await new ODataQuery(getEventQuery(), { url: '/events' }, undefined, 'id').getRawMany();
+            const result = await new ODataQuery(getEventQuery(), { url: '/events' }, { key: 'id' }).getRawMany();
 
             strictEqual(result.data.length, 10);
             strictEqual(queries.lastSelect().includes('ORDER BY'), false);
@@ -311,11 +331,11 @@ describe('ODataQuery class', () => {
 
         it('rejects an invalid key', () => {
             throws(
-                () => new ODataQuery(getEventQuery(), { url: '/events' }, undefined, 'id; DROP TABLE Event'),
+                () => new ODataQuery(getEventQuery(), { url: '/events' }, { key: 'id; DROP TABLE Event' }),
                 TypeError
             );
             throws(
-                () => new ODataQuery(getEventQuery(), { url: '/events' }, undefined, [ 'id', 'Event.id' ]),
+                () => new ODataQuery(getEventQuery(), { url: '/events' }, { key: [ 'id', 'Event.id' ] }),
                 TypeError
             );
         });
